@@ -50,6 +50,9 @@ from free_claude_code.providers.model_listing import ModelListResponseError
 from .headers import api_headers, native_request
 from .models import AnthropicModelRecord, model_record
 
+# Counts share the Messages connection pool, so excess ones use the local estimate.
+MAX_CONCURRENT_TOKEN_COUNTS = 2
+
 
 async def _omit_cookies(request: httpx.Request) -> None:
     request.headers.pop("cookie", None)
@@ -132,6 +135,7 @@ class AnthropicProvider(BaseProvider):
         )
         self._records: Mapping[str, AnthropicModelRecord] = MappingProxyType({})
         self._model_lock = asyncio.Lock()
+        self._token_count_slots = asyncio.Semaphore(MAX_CONCURRENT_TOKEN_COUNTS)
 
     async def endpoint(self, *, force_refresh: bool = False) -> HttpEndpoint:
         return self._snapshot
@@ -197,6 +201,14 @@ class AnthropicProvider(BaseProvider):
         *,
         request_headers: Mapping[str, str] | None = None,
     ) -> int | None:
+        if self._token_count_slots.locked():
+            return None
+        async with self._token_count_slots:
+            return await self._request_token_count(body, request_headers)
+
+    async def _request_token_count(
+        self, body: JsonObject, request_headers: Mapping[str, str] | None
+    ) -> int | None:
         try:
             body, headers = native_request(body, request_headers)
             body = restore_native_history(
@@ -208,8 +220,8 @@ class AnthropicProvider(BaseProvider):
                     endpoint=self._snapshot,
                 ),
             )
-            # Counting has its own upstream rate limit, so a rejected count must not
-            # open a recovery episode that would hold back Messages requests.
+            # Counting has its own upstream rate limit, so it must neither spend the
+            # Messages rate budget nor open a recovery episode that holds it back.
             response = await self._http.post(
                 self._snapshot.base_url.rstrip("/") + "/messages/count_tokens",
                 headers={**self._snapshot.headers, **headers},
