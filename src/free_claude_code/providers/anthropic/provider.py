@@ -46,6 +46,7 @@ from free_claude_code.providers.history_negotiation import HistoryModeCache
 from free_claude_code.providers.history_replay import replay_origin
 from free_claude_code.providers.http import maybe_await_aclose
 from free_claude_code.providers.model_listing import ModelListResponseError
+from free_claude_code.providers.request_recovery import RequestCorrections
 
 from .headers import api_headers, native_request
 from .models import AnthropicModelRecord, model_record
@@ -211,14 +212,12 @@ class AnthropicProvider(BaseProvider):
     ) -> int | None:
         try:
             body, headers = native_request(body, request_headers)
-            body = restore_native_history(
-                body,
-                replay_origin(
-                    "anthropic",
-                    "messages",
-                    str(body.get("model")),
-                    endpoint=self._snapshot,
-                ),
+            origin = replay_origin(
+                "anthropic", "messages", str(body["model"]), endpoint=self._snapshot
+            )
+            # Count the history Messages would send first, without teaching the cache.
+            body = RequestCorrections("messages").prepare_history(
+                restore_native_history(body, origin), origin, self._history_cache
             )
             # Counting has its own upstream rate limit, so it must neither spend the
             # Messages rate budget nor open a recovery episode that holds it back.
