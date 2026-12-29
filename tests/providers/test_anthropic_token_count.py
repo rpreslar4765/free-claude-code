@@ -1,11 +1,13 @@
 """Exact Anthropic counts are best effort and never disturb Messages traffic."""
 
+import asyncio
 import json
 from unittest.mock import patch
 
 import httpx
 import pytest
 
+from free_claude_code.providers.anthropic.provider import MAX_CONCURRENT_TOKEN_COUNTS
 from tests.providers.test_anthropic_provider import provider
 
 BODY = {
@@ -138,4 +140,43 @@ async def test_rate_limited_count_does_not_delay_messages_admission():
             assert await p.count_message_tokens(BODY) is None
         start.assert_not_called()
     finally:
+        await p.cleanup()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_excess_counts_skip_upstream_and_slots_are_returned(cancel):
+    sent = 0
+    saturated = asyncio.Event()
+    proceed = asyncio.Event()
+
+    async def handle(request):
+        nonlocal sent
+        sent += 1
+        if sent == MAX_CONCURRENT_TOKEN_COUNTS:
+            saturated.set()
+        await proceed.wait()
+        return httpx.Response(200, json={"input_tokens": 7})
+
+    p = provider(handle)
+    try:
+        active = [
+            asyncio.create_task(p.count_message_tokens(BODY))
+            for _ in range(MAX_CONCURRENT_TOKEN_COUNTS)
+        ]
+        await asyncio.wait_for(saturated.wait(), 2)
+        excess = [p.count_message_tokens(BODY) for _ in range(20)]
+        assert await asyncio.wait_for(asyncio.gather(*excess), 2) == [None] * 20
+        assert sent == MAX_CONCURRENT_TOKEN_COUNTS
+
+        if cancel:
+            for task in active:
+                task.cancel()
+            await asyncio.gather(*active, return_exceptions=True)
+        proceed.set()
+        if not cancel:
+            assert await asyncio.gather(*active) == [7] * len(active)
+        assert await p.count_message_tokens(BODY) == 7
+    finally:
+        proceed.set()
         await p.cleanup()
