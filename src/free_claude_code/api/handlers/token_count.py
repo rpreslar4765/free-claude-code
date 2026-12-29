@@ -1,5 +1,8 @@
 """Anthropic token-count API product flow."""
 
+import asyncio
+from collections.abc import Awaitable, Callable
+
 from fastapi import HTTPException
 from loguru import logger
 
@@ -23,6 +26,13 @@ from free_claude_code.core.anthropic import (
 from free_claude_code.core.diagnostics import safe_exception_message
 from free_claude_code.core.trace import trace_event
 
+type ExactTokenCounter = Callable[
+    [TokenCountRequest | NativeTokenCountRequest], Awaitable[int | None]
+]
+
+# Clients poll counts interactively and a local estimate is always available.
+EXACT_COUNT_TIMEOUT_SECONDS = 10.0
+
 
 class TokenCountHandler:
     """Handle Anthropic-compatible token count requests."""
@@ -33,12 +43,26 @@ class TokenCountHandler:
         *,
         model_router: ModelRouter | None = None,
         token_counter: TokenCounter = get_token_count,
+        exact_token_counter: ExactTokenCounter | None = None,
     ) -> None:
         self._settings = settings
         self._model_router = model_router or ModelRouter(settings)
         self._token_counter = token_counter
+        self._exact_token_counter = exact_token_counter
 
-    def count(
+    async def _exact_count(
+        self, request: TokenCountRequest | NativeTokenCountRequest
+    ) -> int | None:
+        if self._exact_token_counter is None:
+            return None
+        try:
+            async with asyncio.timeout(EXACT_COUNT_TIMEOUT_SECONDS):
+                return await self._exact_token_counter(request)
+        except TimeoutError, ApplicationError:
+            logger.warning("Exact token count did not complete, using estimate")
+            return None
+
+    async def count(
         self,
         request_data: TokenCountRequest | NativeTokenCountRequest,
         *,
@@ -53,8 +77,15 @@ class TokenCountHandler:
                 routed = self._model_router.resolve_token_count_request(
                     request_data, resolved=resolved
                 )
-                tokens = self._token_counter(
-                    routed.request.messages, routed.request.system, routed.request.tools
+                exact_tokens = await self._exact_count(routed.request)
+                tokens = (
+                    exact_tokens
+                    if exact_tokens is not None
+                    else self._token_counter(
+                        routed.request.messages,
+                        routed.request.system,
+                        routed.request.tools,
+                    )
                 )
                 trace_event(
                     stage="routing",
@@ -80,6 +111,7 @@ class TokenCountHandler:
                     request_id=request_id,
                     message_count=len(routed.request.messages),
                     input_tokens=tokens,
+                    exact=exact_tokens is not None,
                 )
                 return TokenCountResponse(input_tokens=tokens)
             except ApplicationError:

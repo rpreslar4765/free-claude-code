@@ -83,6 +83,13 @@ class ProviderPort(Protocol):
         continuation: ContinuationSeed | None = None,
     ) -> AsyncIterator[str]: ...
 
+    async def count_message_tokens(
+        self,
+        body: JsonObject,
+        *,
+        request_headers: Mapping[str, str] | None = None,
+    ) -> int | None: ...
+
 
 ProviderResolver = Callable[[str, int], Awaitable[ProviderPort]]
 ModelInfoLookup = Callable[[str, str], ProviderModelInfo | None]

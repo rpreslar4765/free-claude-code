@@ -7,6 +7,7 @@ from typing import cast
 from urllib.parse import quote
 
 import httpx
+from loguru import logger
 
 from free_claude_code.application.errors import InvalidRequestError
 from free_claude_code.application.model_metadata import ProviderModelInfo
@@ -189,6 +190,46 @@ class AnthropicProvider(BaseProvider):
                 )
             self._records = MappingProxyType({**self._records, model: record})
             return record
+
+    async def count_message_tokens(
+        self,
+        body: JsonObject,
+        *,
+        request_headers: Mapping[str, str] | None = None,
+    ) -> int | None:
+        try:
+            body, headers = native_request(body, request_headers)
+            body = restore_native_history(
+                body,
+                replay_origin(
+                    "anthropic",
+                    "messages",
+                    str(body.get("model")),
+                    endpoint=self._snapshot,
+                ),
+            )
+            # Counting has its own upstream rate limit, so a rejected count must not
+            # open a recovery episode that would hold back Messages requests.
+            response = await self._http.post(
+                self._snapshot.base_url.rstrip("/") + "/messages/count_tokens",
+                headers={**self._snapshot.headers, **headers},
+                json=body,
+            )
+            response.raise_for_status()
+            result = response.json()
+        except (httpx.HTTPError, InvalidRequestError, ValueError) as error:
+            logger.warning(
+                "Anthropic token count unavailable, using estimate: {}",
+                f"HTTP {error.response.status_code}"
+                if isinstance(error, httpx.HTTPStatusError)
+                else type(error).__name__,
+            )
+            return None
+        tokens = result.get("input_tokens") if isinstance(result, dict) else None
+        if type(tokens) is not int or tokens < 0:
+            logger.warning("Anthropic returned no valid token count, using estimate")
+            return None
+        return tokens
 
     def _transport(self, record: AnthropicModelRecord) -> AnthropicMessagesTransport:
         return AnthropicMessagesTransport(

@@ -8,6 +8,7 @@ from free_claude_code.application.errors import (
     InvalidRequestError,
     UnknownProviderError,
 )
+from free_claude_code.config.api_keys import selected_api_key
 from free_claude_code.config.model_refs import (
     is_retired_model_ref,
     parse_model_name,
@@ -93,6 +94,20 @@ class RoutedNativeMessagesRequest:
 def supports_native_messages(provider_id: str) -> bool:
     descriptor = PROVIDER_CATALOG.get(provider_id)
     return descriptor is not None and descriptor.native_messages_passthrough
+
+
+def supports_exact_token_count(target: ProviderModelTarget, settings: Settings) -> bool:
+    """Whether the selected provider can count its own tokens with a configured key."""
+    descriptor = PROVIDER_CATALOG.get(target.provider_id)
+    return (
+        descriptor is not None
+        and descriptor.native_messages_passthrough
+        and descriptor.credential_attr is not None
+        and selected_api_key(
+            getattr(settings, descriptor.credential_attr), target.api_key_number
+        )
+        is not None
+    )
 
 
 @dataclass(frozen=True, slots=True)
