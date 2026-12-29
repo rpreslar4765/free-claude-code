@@ -7,7 +7,17 @@ from unittest.mock import patch
 import httpx
 import pytest
 
+from free_claude_code.core.anthropic.passthrough import NativeMessagesRequest
+from free_claude_code.core.history_replay import (
+    HistoryMode,
+    ReplayOrigin,
+    ReplayRecord,
+    encode_replay,
+    is_replay,
+)
+from free_claude_code.core.json_types import JsonObject
 from free_claude_code.providers.anthropic.provider import MAX_CONCURRENT_TOKEN_COUNTS
+from free_claude_code.providers.history_negotiation import HistoryModeCache
 from tests.providers.test_anthropic_provider import provider
 
 BODY = {
@@ -52,6 +62,77 @@ async def test_count_uses_provider_credentials_and_preserves_native_body():
     assert json.loads(request.content) == {
         key: value for key, value in BODY.items() if key != "betas"
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", [None, *HistoryMode])
+async def test_count_measures_the_history_messages_would_send(mode):
+    carrier = encode_replay(
+        ReplayRecord(
+            ReplayOrigin("other", "responses", "https://other.test/v1", "", "model"),
+            {
+                "type": "reasoning",
+                "id": "rs_a",
+                "summary": [{"type": "summary_text", "text": "Second"}],
+            },
+        )
+    )
+    body: JsonObject = {
+        "model": "claude-test",
+        "max_tokens": 16,
+        "messages": [
+            {"role": "user", "content": "First"},
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "thinking", "thinking": "First"},
+                    {"type": "text", "text": "One"},
+                ],
+            },
+            {"role": "user", "content": "Next"},
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "thinking", "thinking": "Second", "signature": carrier},
+                    {"type": "tool_use", "id": "t1", "name": "look", "input": {}},
+                ],
+            },
+            {
+                "role": "user",
+                "content": [
+                    {"type": "tool_result", "tool_use_id": "t1", "content": "ok"}
+                ],
+            },
+        ],
+    }
+    sent = {}
+
+    def handle(request):
+        sent[request.url.path] = json.loads(request.content)
+        if request.url.path.endswith("/count_tokens"):
+            return httpx.Response(200, json={"input_tokens": 5})
+        return httpx.Response(200, json={"type": "message", "content": []})
+
+    cache = HistoryModeCache()
+    if mode is not None:
+        key = ("anthropic", "https://api.anthropic.com/v1", "messages", "claude-test")
+        cache.update(key, 0, mode)
+    p = provider(handle, history_cache=cache)
+    try:
+        # Count first: Messages may teach the cache, and counting must not.
+        assert await p.count_message_tokens(body) == 5
+        async for _ in p.stream_native_messages(NativeMessagesRequest(body)):
+            pass
+    finally:
+        await p.cleanup()
+    counted = sent["/v1/messages/count_tokens"]
+    assert counted == sent["/v1/messages"]
+    assert not any(
+        is_replay(block.get("signature"))
+        for message in counted["messages"]
+        if isinstance(message["content"], list)
+        for block in message["content"]
+    )
 
 
 @pytest.mark.asyncio
