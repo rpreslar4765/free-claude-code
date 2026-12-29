@@ -83,13 +83,12 @@ async def _probe(level: str, raw: bool) -> None:
             token_counter=lambda *args: 7,
         )
         assert (
-            handler.count(
+            await handler.count(
                 TokenCountRequest(
                     model=routed.request.model, messages=routed.request.messages
                 )
-            ).input_tokens
-            == 7
-        )
+            )
+        ).input_tokens == 7
         async with AsyncOpenAI(
             api_key="test",
             base_url="https://provider.invalid/v1",

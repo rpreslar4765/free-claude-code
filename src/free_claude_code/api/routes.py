@@ -11,7 +11,12 @@ from pydantic import ValidationError
 
 from free_claude_code.application.errors import ApplicationError, InvalidRequestError
 from free_claude_code.application.ports import ProviderResolver, RequestRuntimeLease
-from free_claude_code.application.routing import ModelRouter, supports_native_messages
+from free_claude_code.application.routing import (
+    ModelRouter,
+    ProviderModelTarget,
+    supports_exact_token_count,
+    supports_native_messages,
+)
 from free_claude_code.config.model_refs import parse_provider_type
 from free_claude_code.config.settings import Settings
 from free_claude_code.core.anthropic import (
@@ -42,6 +47,7 @@ from .dependencies import (
 from .handlers import MessagesHandler, ResponsesHandler, TokenCountHandler
 from .handlers.chat import ChatHandler
 from .handlers.gemini import GeminiHandler
+from .handlers.token_count import ExactTokenCounter
 from .model_catalog import (
     ModelCatalogView,
     ModelsListResponse,
@@ -321,6 +327,23 @@ async def probe_responses(_auth=Depends(require_proxy_auth)):
     return _probe_response("POST, HEAD, OPTIONS")
 
 
+def _exact_token_counter(
+    lease: RequestRuntimeLease,
+    target: ProviderModelTarget,
+    request_headers: Mapping[str, str],
+) -> ExactTokenCounter:
+    async def count(request: TokenCountRequest | NativeTokenCountRequest) -> int | None:
+        provider = await resolve_provider(
+            target.provider_id, target.api_key_number, lease=lease
+        )
+        return await provider.count_message_tokens(
+            request.model_dump(mode="json", exclude_unset=True),
+            request_headers=request_headers,
+        )
+
+    return count
+
+
 @router.post("/v1/messages/count_tokens")
 async def count_tokens(
     request: Request,
@@ -357,9 +380,17 @@ async def count_tokens(
             ) from error
         await lease.wait_for_token_estimation()
         handler = TokenCountHandler(
-            lease.settings, model_router=model_router, token_counter=get_token_count
+            lease.settings,
+            model_router=model_router,
+            token_counter=get_token_count,
+            exact_token_counter=_exact_token_counter(
+                lease, resolved.primary, request.headers
+            )
+            if resolved is not None
+            and supports_exact_token_count(resolved.primary, lease.settings)
+            else None,
         )
-        return handler.count(
+        return await handler.count(
             counted, request_id=get_request_id(request), resolved=resolved
         )
     finally:

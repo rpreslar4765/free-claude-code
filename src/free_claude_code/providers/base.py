@@ -10,6 +10,7 @@ from free_claude_code.core.anthropic.models import MessagesRequest
 from free_claude_code.core.anthropic.passthrough import NativeMessagesRequest
 from free_claude_code.core.chat_completions.request import ChatRequest
 from free_claude_code.core.gemini import GeminiRequest
+from free_claude_code.core.json_types import JsonObject
 from free_claude_code.core.openai_responses import OpenAIResponsesRequest
 from free_claude_code.core.reasoning import DEFAULT_REASONING_POLICY, ReasoningPolicy
 from free_claude_code.core.stream_recovery import ContinuationSeed
@@ -51,6 +52,15 @@ class BaseProvider(ABC):
     @abstractmethod
     async def list_model_infos(self) -> frozenset[ProviderModelInfo]:
         """Return the model metadata currently advertised by this provider."""
+
+    async def count_message_tokens(
+        self,
+        body: JsonObject,
+        *,
+        request_headers: Mapping[str, str] | None = None,
+    ) -> int | None:
+        """Return the upstream's exact input count, or None when it has none to give."""
+        return None
 
     def stream_native_messages(
         self,

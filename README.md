@@ -287,7 +287,8 @@ For another API endpoint, open **Providers → Custom providers → Add provider
   and finish signing in through your browser. Restart an already-running agent after connecting.
 - Anthropic uses a separately billed API key. Add it under
   **Providers → Cloud providers → Anthropic → Configure**, then choose a discovered
-  model. Multi-workspace keys also require `ANTHROPIC_WORKSPACE_ID`.
+  model. Multi-workspace keys also require `ANTHROPIC_WORKSPACE_ID`. Token counts for
+  Anthropic models come from Anthropic, with a local estimate if that request fails.
 - OpenAI API uses a separate Platform API key. Enter it under
   **Providers → Cloud providers → OpenAI API → Configure**. The model list may
   include IDs that cannot handle coding requests. Choose a text-generation model.

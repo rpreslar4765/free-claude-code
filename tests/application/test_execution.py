@@ -23,6 +23,7 @@ from free_claude_code.core.async_iterators import AsyncCloseable
 from free_claude_code.core.chat_completions.request import ChatRequest
 from free_claude_code.core.failures import ExecutionFailure, FailureKind
 from free_claude_code.core.gemini import GeminiRequest
+from free_claude_code.core.json_types import JsonObject
 from free_claude_code.core.openai_responses import OpenAIResponsesRequest
 from free_claude_code.core.reasoning import ReasoningCapability, ReasoningPolicy
 from free_claude_code.core.stream_recovery import ContinuationSeed
@@ -72,6 +73,14 @@ class FakeProvider:
         continuation: ContinuationSeed | None = None,
     ) -> AsyncIterator[str]:
         raise AssertionError("Compatibility test provider received a native request")
+
+    async def count_message_tokens(
+        self,
+        body: JsonObject,
+        *,
+        request_headers: Mapping[str, str] | None = None,
+    ) -> int | None:
+        raise AssertionError("Execution must not request an exact token count")
 
     async def stream_messages(
         self,
